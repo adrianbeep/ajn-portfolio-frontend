@@ -131,6 +131,37 @@ PUBLIC_API_BASE_URL=http://127.0.0.1:5239 pnpm build
 
 El `Dockerfile` levanta el stub él mismo durante la etapa de build: el build dentro del contenedor es determinista y no depende de nada externo.
 
+## Tests end-to-end
+
+```bash
+pnpm test:e2e:build   # construye el sitio contra el stub y corre la suite
+pnpm test:e2e        # corre la suite contra un sitio ya construido
+```
+
+La suite construye el sitio **una vez** contra el stub y después lo sirve con `astro preview`: reconstruir por test volvería la suite demasiado lenta para correrla en local.
+
+El stub del e2e tiene **su propio puerto, el 5339**. El 5239 es el puerto de la API por convención del proyecto —el backend real con `dotnet run` y el stub que usa el dev server— y el e2e necesita una API que controle él, porque mide cuántos requests le hace el build. Con el puerto propio, la suite corre **con la API real levantada**:
+
+```bash
+cd ../ajn-portfolio-backend && dotnet run   # API real en el 5239
+pnpm test:e2e:build                          # el stub del e2e toma el 5339
+```
+
+Si el puerto del e2e está ocupado, el script lo dice y dice qué hacer:
+
+```
+El puerto 5339 lo está usando otro proceso y el stub del e2e no puede tomarlo.
+
+Lo que responde en ese puerto: es la API real del backend (healthy, database: connected).
+
+El e2e necesita una API propia: mide cuántos requests le hace el build, así que no puede medir contra un proceso que este script no controla.
+
+Bajá lo que ocupe el puerto, o corré con otro:
+    STUB_PORT=5340 pnpm test:e2e:build
+```
+
+> **El 4321 es compartido.** El `astro preview` que sirve el sitio para los tests usa el 4321, el mismo puerto del dev server: con `pnpm dev` corriendo, el preview no puede tomar el puerto. Es lo que todavía impide que el dev server y la suite convivan.
+
 ## CI
 
 El workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) corre en cada `pull_request` y en cada push a `main`. Tiene dos jobs:

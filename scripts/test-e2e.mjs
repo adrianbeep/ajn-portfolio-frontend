@@ -14,14 +14,38 @@
  */
 
 import { spawn } from "node:child_process";
+import net from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..");
 
-const STUB_PORT = Number(process.env.STUB_PORT ?? 5239);
+/**
+ * El puerto del stub del e2e.
+ *
+ * Es propio a propósito: el 5239 es el puerto de la API por convención del
+ * proyecto (el backend real con `dotnet run` y el stub que usa el dev
+ * server), y el e2e necesita una API que controle él, porque mide
+ * cuántos requests le hace el build. Compartiendo el puerto, con la API
+ * real levantada el stub no podía tomarlo y el build se medía contra la
+ * API real.
+ *
+ * `STUB_PORT` sigue mandando: el `Dockerfile` lo fija en 5239 adentro
+ * del contenedor, donde el puerto está libre y el stub muere con el build.
+ */
+const STUB_PORT = Number(process.env.STUB_PORT ?? 5339);
 const SITE_URL = process.env.SITE_URL ?? "https://ajn-portfolio.vercel.app";
+
+/**
+ * El estado del proceso del stub.
+ *
+ * Vive acá porque lo necesitan dos funciones: la que lo arranca y la que
+ * espera que responda.
+ */
+let stub = null;
+let stubExit = null;
+let stubStderr = "";
 
 /**
  * Cómo invocar pnpm.
@@ -61,11 +85,102 @@ function run(command, options = {}) {
   });
 }
 
+/**
+ * ¿Está libre el puerto?
+ *
+ * Un `listen` falla con EADDRINUSE si el puerto ya lo tiene alguien. Es la
+ * única forma de saberlo sin interrogar al proceso que lo ocupa: puede no
+ * ser HTTP.
+ *
+ * El bind es en `0.0.0.0` porque es lo que hace el stub: si el check
+ * dice que el puerto está libre, el stub puede tomarlo.
+ */
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.once("listening", () => server.close(() => resolve(true)));
+    server.listen(port, "0.0.0.0");
+  });
+}
+
+/**
+ * Un puerto libre a partir del pedido.
+ *
+ * Sirve para sugerir en el error un puerto que de verdad sirva: "corré con
+ * STUB_PORT=<otro>" sin decir cuál es un consejo inútil.
+ */
+async function findFreePort(from) {
+  for (let port = from; port < from + 20; port += 1) {
+    if (await isPortFree(port)) return port;
+  }
+  return null;
+}
+
+/**
+ * El /health del proceso que tiene el puerto, si responde.
+ */
+async function probeHealth() {
+  try {
+    const response = await fetch(`http://127.0.0.1:${STUB_PORT}/health`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!response.ok) return { error: `responde HTTP ${response.status} en /health` };
+    return await response.json();
+  } catch {
+    return { error: "no responde HTTP en /health" };
+  }
+}
+
+/**
+ * Describe al proceso que responde en el puerto.
+ *
+ * El stub responde /health con su pid. La API real responde
+ * {status, database} y ningún pid: esa diferencia es la que permite decir
+ * "bajá la API real" en vez de un "pid ?" que no dice nada.
+ */
+function describeHealth(health) {
+  if (!health) return "no responde /health";
+  if (typeof health.pid === "number") return `es otro stub del proyecto (pid ${health.pid})`;
+  if (health.database) return `es la API real del backend (${health.status}, database: ${health.database})`;
+  return `responde ${JSON.stringify(health)}`;
+}
+
+/**
+ * El mensaje del conflicto de puerto.
+ *
+ * El e2e mide los requests que el build le hace a la API: por eso necesita
+ * una API propia. Si el puerto lo tiene otro proceso, el build se mediría
+ * contra una API que este script no controla, y el error tiene que decir
+ * qué hacer.
+ */
+function portConflictMessage(holder, alternativePort) {
+  const suggestion = alternativePort ? `STUB_PORT=${alternativePort}` : "STUB_PORT=<otro puerto>";
+  return (
+    `El puerto ${STUB_PORT} lo está usando otro proceso y el stub del e2e no puede tomarlo.\n\n` +
+    `Lo que responde en ese puerto: ${holder}.\n\n` +
+    `El e2e necesita una API propia: mide cuántos requests le hace el build, ` +
+    `así que no puede medir contra un proceso que este script no controla.\n\n` +
+    `Bajá lo que ocupe el puerto, o corré con otro:\n` +
+    `    ${suggestion} pnpm test:e2e:build`
+  );
+}
+
 async function waitForStub() {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
+    // Si el stub murió, esperar hasta el deadline no dice nada: el error
+    // tiene que decir la causa.
+    if (stubExit) {
+      const cause = stubStderr.trim();
+      throw new Error(
+        `El stub API murió antes de responder (código ${stubExit.code}).` + (cause ? `\n${cause}` : ""),
+      );
+    }
     try {
-      const response = await fetch(`http://127.0.0.1:${STUB_PORT}/health`);
+      const response = await fetch(`http://127.0.0.1:${STUB_PORT}/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
       if (response.ok) return await response.json();
     } catch {
       // Todavía no arrancó.
@@ -83,13 +198,10 @@ async function waitForStub() {
  * este script no controla. Sin esta comprobación, el script sigue como si
  * nada y las estadísticas son de otro proceso.
  */
-function assertOwnStub(health) {
-  if (health?.pid !== stub.pid) {
-    throw new Error(
-      `El puerto ${STUB_PORT} lo está usando otro proceso (pid ${health?.pid ?? "?"}). ` +
-        `El build tiene que correr contra el stub de este script: bajá lo que ocupe ` +
-        `el puerto, o corré con STUB_PORT=<otro puerto>.`,
-    );
+async function assertOwnStub(health) {
+  if (health?.pid !== stub?.pid) {
+    const alternative = await findFreePort(STUB_PORT + 1);
+    throw new Error(portConflictMessage(describeHealth(health), alternative));
   }
 }
 
@@ -140,15 +252,49 @@ async function assertNoRepeatedRequests() {
   }
 }
 
-const stub = spawn(process.execPath, [join(repoRoot, "stub", "server.mjs"), "--port", String(STUB_PORT)], {
-  cwd: repoRoot,
-  stdio: "ignore",
-});
+/**
+ * Levanta el stub en un proceso aparte.
+ *
+ * `stderr` se captura para poder decir por qué no arrancó: el stub muere
+ * con EADDRINUSE si el puerto está tomado, y sin eso el script se enteraba
+ * veinte segundos después con un "no respondió" que no decía la causa.
+ */
+function startStub() {
+  stub = spawn(
+    process.execPath,
+    [join(repoRoot, "stub", "server.mjs"), "--port", String(STUB_PORT)],
+    {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "pipe"],
+    },
+  );
+
+  stub.stderr?.on("data", (chunk) => {
+    stubStderr += chunk.toString();
+  });
+  stub.on("exit", (code, signal) => {
+    stubExit = { code, signal };
+  });
+
+  return stub;
+}
 
 let failed = false;
 try {
+  // El puerto tiene que estar libre antes de arrancar el stub: si no, el
+  // stub muere con EADDRINUSE y el script seguiría midiendo los requests
+  // del build contra el proceso que ya estaba ahí.
+  if (!(await isPortFree(STUB_PORT))) {
+    const probe = await probeHealth();
+    const holder = probe.error ?? describeHealth(probe);
+    const alternative = await findFreePort(STUB_PORT + 1);
+    throw new Error(portConflictMessage(holder, alternative));
+  }
+
+  startStub();
+
   const health = await waitForStub();
-  assertOwnStub(health);
+  await assertOwnStub(health);
 
   await resetRequestCounts();
 
@@ -170,7 +316,7 @@ try {
   failed = true;
   console.error(error instanceof Error ? error.message : error);
 } finally {
-  stub.kill();
+  stub?.kill();
 }
 
 process.exit(failed ? 1 : 0);
