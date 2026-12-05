@@ -94,6 +94,20 @@ pnpm build      # build de producción -> dist/
 pnpm preview    # sirve dist/ localmente
 ```
 
+`pnpm build` usa el adapter de Node: es el que tiene preview entrypoint (lo que usa la suite e2e) y el que no necesita symlinks, que Windows no permite sin permisos de administrador. El deploy usa el adapter de Vercel, que es el que arma la función serverless: ese build corre en Linux, donde los symlinks no son problema.
+
+Para forzar uno u otro: `ASTRO_ADAPTER=vercel pnpm build` o `ASTRO_ADAPTER=node pnpm build`. En Vercel el adapter se elige solo.
+
+## Rutas on-demand
+
+Las rutas bajo `/admin/` se sirven en el servidor, en cada request: `export const prerender = false` en el archivo de la ruta.
+
+El motivo es concreto: el login tiene que setear una cookie `httpOnly` desde el servidor. El browser no la acepta desde otro origen (`SameSite=Strict` no es same-origin) y un build estático no tiene dónde ponerla.
+
+El resto del sitio no cambia: sigue prerenderizado y su HTML sigue horneado en el build. Pero con una ruta on-demand Astro separa la salida: los archivos estáticos van a `dist/client/` y el servidor a `dist/server/`.
+
+La regla la vigila `tests/rendering-mode.test.ts`: toda ruta de admin tiene que seguir siendo on-demand, y ninguna ruta pública puede dejar de prerenderizarse.
+
 ## Contenedor
 
 El repo tiene un `Dockerfile` multi-stage para poder **construir y verificar el sitio sin levantar el backend a mano**.
@@ -161,6 +175,8 @@ Bajá lo que ocupe el puerto, o corré con otro:
 ```
 
 > **El 4321 es compartido.** El `astro preview` que sirve el sitio para los tests usa el 4321, el mismo puerto del dev server: con `pnpm dev` corriendo, el preview no puede tomar el puerto. Es lo que todavía impide que el dev server y la suite convivan.
+
+> **Si la suite dice que "el servidor del sitio no respondió"**, casi siempre es el daemon de `astro preview` de una corrida anterior: `pnpm exec astro preview stop` lo baja y la suite vuelve a levantar el suyo. El error ahora incluye la salida del preview, así que el motivo se ve sin adivinar.
 
 ## CI
 

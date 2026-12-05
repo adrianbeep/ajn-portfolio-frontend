@@ -57,27 +57,38 @@ jobs:
             done
 
             echo "Building the site against the stub..."
+            ASTRO_ADAPTER=vercel \
             PUBLIC_API_BASE_URL=http://127.0.0.1:5239 \
             SITE_URL=https://ajn-portfolio.vercel.app \
             pnpm build
 
             echo "Asserting the generated site..."
-            test -f dist/index.html
-            test -f dist/sitemap.xml
-            test -f dist/robots.txt
+
+            # With an on-demand route the build splits the output: the static
+            # files go to dist/client and the server to dist/server.
+            site=dist/client
+
+            test -f $site/index.html
+            test -f $site/sitemap.xml
+            test -f $site/robots.txt
 
             # The seeded projects landed in the built site.
-            test -f dist/projects/mi-portfolio/index.html
-            test -f dist/projects/api-gestion/index.html
-            grep -q "Mi Portfolio" dist/projects/index.html
-            grep -q "api-gestion" dist/sitemap.xml
+            test -f $site/projects/mi-portfolio/index.html
+            test -f $site/projects/api-gestion/index.html
+            grep -q "Mi Portfolio" $site/projects/index.html
+            grep -q "api-gestion" $site/sitemap.xml
 
             # The seeded project from the real backend is present too.
-            grep -q "https://ajn-portfolio.vercel.app/projects/mi-portfolio/" dist/sitemap.xml
+            grep -q "https://ajn-portfolio.vercel.app/projects/mi-portfolio/" $site/sitemap.xml
 
             # There is no second listing page: the two seeded projects fit in
             # one page (page size 20), so /projects/2/ must not be generated.
-            test ! -f dist/projects/2/index.html
+            test ! -f $site/projects/2/index.html
+
+            # The admin route is served on demand: its HTML must not end up
+            # in the static files, where anyone could read it without a
+            # session.
+            test ! -f $site/admin/index.html
 
             echo "All assertions passed."
           '
