@@ -1,0 +1,35 @@
+---
+// Esta ruta se sirve en el servidor, no en el build.
+//
+// El login necesita setear una cookie httpOnly desde el servidor: el
+// browser no la acepta desde otro origen y un build estático no tiene
+// dónde ponerla. Con `prerender = false` la ruta se atiende en cada
+// request, y el resto del sitio sigue prerenderizándose.
+//
+// La regla la vigila `tests/rendering-mode.test.ts`: toda ruta de
+// administración tiene que seguir siendo on-demand, y ninguna ruta
+// pública puede dejar de prerenderizarse.
+export const prerender = false;
+
+import BaseLayout from "../../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Administración — AJN"
+  description="Panel privado de administración del portfolio."
+  noindex
+>
+  <div class="container">
+    <section class="section">
+      <div class="section-head">
+        <h1>Administración</h1>
+        <span class="section-count">Panel privado</span>
+      </div>
+      <p class="meta">
+        Esta ruta ya se sirve desde el servidor. El login y el panel llegan en los
+        próximos pasos.
+      </p>
+      <a class="button button--secondary" href="/">Volver al inicio</a>
+    </section>
+  </div>
+</BaseLayout>

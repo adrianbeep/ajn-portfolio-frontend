@@ -57,15 +57,40 @@ async function waitFor(url: string, what: string, timeoutMs = 60_000): Promise<v
  * teardown.
  */
 async function startPreview(): Promise<void> {
+  // La salida del preview se guarda para poder decir por qué no arrancó.
+  // Sin esto, un daemon que no levanta se ve como un "no respondió" sin
+  // causa. El motivo más común es el daemon de una corrida anterior:
+  // `astro preview stop` lo limpia.
+  let output = "";
+
   const server = spawn(`pnpm preview --port ${PREVIEW_PORT} --host 127.0.0.1`, {
     cwd: repoRoot,
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     shell: true,
     env: { ...process.env },
   });
+
+  server.stdout?.on("data", (chunk) => {
+    output += chunk.toString();
+  });
+  server.stderr?.on("data", (chunk) => {
+    output += chunk.toString();
+  });
+
+  // Los streams no tienen que mantener vivo al proceso de Playwright: el
+  // servidor sigue corriendo como daemon y lo baja el teardown, que es lo
+  // que cierra estos streams.
   server.unref();
 
-  await waitFor(`http://127.0.0.1:${PREVIEW_PORT}/`, "El servidor del sitio", 60_000);
+  try {
+    await waitFor(`http://127.0.0.1:${PREVIEW_PORT}/`, "El servidor del sitio", 60_000);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const detail = output.trim();
+    throw new Error(
+      `${reason}\n\nSalida del preview:\n${detail || "(vacía)"}`,
+    );
+  }
 }
 
 export default async function globalSetup(): Promise<void> {
